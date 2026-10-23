@@ -13,7 +13,7 @@ import (
 )
 
 type OrderRepository interface {
-	Create(ctx context.Context, order *models.Order) error
+	Create(ctx context.Context, order *models.Order, eventPayload []byte) error
 	GetByID(ctx context.Context, orderID uuid.UUID) (*models.Order, error)
 	GetByUserID(ctx context.Context, userID uuid.UUID) ([]*models.Order, error)
 }
@@ -28,7 +28,7 @@ func NewOrderRepository(pool *pgxpool.Pool) OrderRepository {
 	}
 }
 
-func (r *orderRepository) Create(ctx context.Context, order *models.Order) error {
+func (r *orderRepository) Create(ctx context.Context, order *models.Order, eventPayload []byte) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
@@ -36,11 +36,11 @@ func (r *orderRepository) Create(ctx context.Context, order *models.Order) error
 	defer tx.Rollback(ctx)
 
 	queryOrder := `INSERT INTO orders(
-                   user_id, status, total_price)
-                   VALUES ($1, $2, $3)
-                   RETURNING id, created_at, updated_at`
-	if err := tx.QueryRow(ctx, queryOrder, order.UserID, order.Status, order.TotalPrice).
-		Scan(&order.ID, &order.CreatedAt, &order.UpdatedAt); err != nil {
+                   id, user_id, status, total_price, created_at)
+                   VALUES ($1, $2, $3, $4, $5)
+                   RETURNING updated_at`
+	if err := tx.QueryRow(ctx, queryOrder,order.ID, order.UserID, order.Status, order.TotalPrice, order.CreatedAt).
+		Scan(&order.UpdatedAt); err != nil {
 		return fmt.Errorf("create order: %w", err)
 	}
 
@@ -56,10 +56,19 @@ func (r *orderRepository) Create(ctx context.Context, order *models.Order) error
 		}
 		i.OrderID = order.ID
 	}
+	queryOutbox := `
+    	INSERT INTO outbox (event_type, aggregate_id, payload)
+    	VALUES ($1, $2, $3)
+	`
+	if _, err := tx.Exec(ctx, queryOutbox, "order.created", order.ID, eventPayload); err != nil{
+		return fmt.Errorf("tx query outbox err : %w", err)
+		
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
 	return nil
+	
 
 }
 

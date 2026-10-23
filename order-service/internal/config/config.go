@@ -15,6 +15,7 @@ type Config struct {
 	DBHost          string
 	DBPort          string
 	ProductGRPCAddr string
+	RabbitMQUrl     string
 
 	JwtSECRET string
 }
@@ -33,6 +34,7 @@ func Load() (*Config, error) {
 		DBPort:          os.Getenv("DB_PORT"),
 		JwtSECRET:       os.Getenv("JWT_SECRET"),
 		ProductGRPCAddr: os.Getenv("PRODUCT_GRPC_ADDR"),
+		RabbitMQUrl: os.Getenv("RABBITMQ_URL"),
 	}
 	return config, nil
 

@@ -14,6 +14,7 @@ import (
 	"github.com/esmrzv/microservice-shop/order-service/internal/database"
 	grpcHandler "github.com/esmrzv/microservice-shop/order-service/internal/grpc"
 	"github.com/esmrzv/microservice-shop/order-service/internal/handler"
+	"github.com/esmrzv/microservice-shop/order-service/internal/messaging"
 	"github.com/esmrzv/microservice-shop/order-service/internal/middleware"
 	"github.com/esmrzv/microservice-shop/order-service/internal/repository"
 	"github.com/esmrzv/microservice-shop/order-service/internal/service"
@@ -40,6 +41,13 @@ func main() {
 	}
 	defer grpcConn.Close()
 	productGrpcClient := product.NewProductServiceClient(grpcConn)
+
+	rabbitClient, err := messaging.NewRabbitMQClient(cfg.RabbitMQUrl)
+	defer func ()  {
+		if err := rabbitClient.Close(); err != nil{
+			log.Fatalf("rabbitmq close error: %v", err)
+		}
+	}()
 
 	tokenService := auth.NewTokenService(cfg.JwtSECRET)
 	authMiddleware := middleware.NewAuthMiddleware(tokenService)

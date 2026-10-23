@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/esmrzv/microservice-shop/order-service/internal/messaging"
 	"github.com/esmrzv/microservice-shop/order-service/internal/models"
 	product "github.com/esmrzv/microservice-shop/proto/product"
 	"github.com/google/uuid"
@@ -22,16 +24,37 @@ func (c *fakeProductClient) GetProduct(ctx context.Context, productID uuid.UUID)
 }
 
 type fakeOrderRepository struct {
-	createFunc      func(context.Context, *models.Order) error
+	createFunc      func(context.Context, *models.Order, []byte) error
 	getByIDFunc     func(context.Context, uuid.UUID) (*models.Order, error)
 	getByUserIDFunc func(context.Context, uuid.UUID) ([]*models.Order, error)
 
 	createCalled bool
+	eventPayload []byte
+
+}
+type fakeEventPublisher struct {
+	published int
+	routingKey string
+	body []byte
+	err       error
 }
 
-func (r *fakeOrderRepository) Create(ctx context.Context, order *models.Order) error {
+func (f *fakeEventPublisher) Publish(
+	ctx context.Context,
+	routingKey string,
+	body []byte,
+) error {
+	f.published++
+	f.routingKey = routingKey
+	f.body = append([]byte(nil), body...)
+	return f.err
+}
+
+func (r *fakeOrderRepository) Create(ctx context.Context, order *models.Order, eventPayload []byte) error {
 	r.createCalled = true
-	return r.createFunc(ctx, order)
+	r.eventPayload = eventPayload
+	
+	return r.createFunc(ctx, order, eventPayload)
 }
 
 func (r *fakeOrderRepository) GetByID(ctx context.Context, orderID uuid.UUID) (*models.Order, error) {
@@ -55,6 +78,7 @@ func TestOrderService_Create(t *testing.T) {
 		wantErr          error
 		wantCreateCalled bool
 		repoErr          error
+		
 	}{
 		{
 			name:             "success order creation",
@@ -64,6 +88,7 @@ func TestOrderService_Create(t *testing.T) {
 			wantTotal:        500,
 			wantCreateCalled: true,
 			repoErr:          nil,
+		
 		},
 		{
 			name:             "invalid quantity",
@@ -72,6 +97,7 @@ func TestOrderService_Create(t *testing.T) {
 			wantErr:          ErrInvalidQuantity,
 			wantCreateCalled: false,
 			repoErr:          nil,
+		
 		},
 		{
 			name:             "product not found",
@@ -81,6 +107,7 @@ func TestOrderService_Create(t *testing.T) {
 			wantErr:          ErrProductNotFound,
 			wantCreateCalled: false,
 			repoErr:          nil,
+			
 		},
 		{
 			name:             "repo error",
@@ -89,16 +116,25 @@ func TestOrderService_Create(t *testing.T) {
 			wantErr:          repoErr,
 			repoErr:          repoErr,
 			wantCreateCalled: true,
+			
 		},
+		
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var savedOrder *models.Order
+			
 
 			orderRepository := &fakeOrderRepository{
-				createFunc: func(ctx context.Context, order *models.Order) error {
+				createFunc: func(ctx context.Context, order *models.Order, eventPayload []byte) error {
+					if tt.repoErr != nil{
+						return tt.repoErr
+					}
+					
 					savedOrder = order
-					return tt.repoErr
+					
+
+					return nil
 				},
 			}
 
@@ -125,16 +161,51 @@ func TestOrderService_Create(t *testing.T) {
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("expected: %v, got: %v", tt.wantErr, err)
 			}
-
+			
+			if tt.wantErr != nil {
+    		if order != nil {
+     		   t.Fatalf("expected nil order, got: %v", order)
+   			 }
+  				  return
+			}
 			if orderRepository.createCalled != tt.wantCreateCalled {
 				t.Fatalf("expected: %v, got: %v", tt.wantCreateCalled, orderRepository.createCalled)
 			}
 
-			if tt.wantErr != nil {
-				if order != nil {
-					t.Fatalf("expected nil order, got: %v", order)
+			if tt.wantCreateCalled && len(orderRepository.eventPayload) == 0 {
+   				 t.Fatal("expected event payload to be passed to repository")
 				}
-				return
+			var event messaging.OrderCreatedEvent
+			if err := json.Unmarshal(orderRepository.eventPayload, &event); err != nil{
+				t.Fatalf("failed to unmarshall event: %v", err)
+			}
+			if event.OrderID != order.ID {
+   				 t.Errorf("expected order ID %v, got %v", order.ID, event.OrderID)
+			}
+
+			if event.UserID != userID {
+    			t.Errorf("expected user ID %v, got %v", userID, event.UserID)
+			}
+
+			if event.Status != order.Status {
+    			t.Errorf("expected status %q, got %q", order.Status, event.Status)
+			}
+
+			if event.TotalPrice != tt.wantTotal {
+    			t.Errorf("expected total price %v, got %v", tt.wantTotal, event.TotalPrice)
+			}
+			if len(event.Items) != 1 {
+			    t.Fatalf("expected 1 event item, got %d", len(event.Items))
+			}
+
+			if event.Items[0].ProductID != productID {
+    			t.Errorf("expected product ID %v, got %v",
+        			productID, event.Items[0].ProductID)
+			}
+
+			if event.Items[0].Quantity != tt.quantity {
+    			t.Errorf("expected quantity %d, got %d",
+        		tt.quantity, event.Items[0].Quantity)
 			}
 
 			if order == nil {

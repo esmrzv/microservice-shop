@@ -2,11 +2,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/esmrzv/microservice-shop/order-service/internal/grpc"
+	"github.com/esmrzv/microservice-shop/order-service/internal/messaging"
 	"github.com/esmrzv/microservice-shop/order-service/internal/models"
 	"github.com/esmrzv/microservice-shop/order-service/internal/repository"
 	"github.com/google/uuid"
@@ -31,13 +34,21 @@ type OrderService interface {
 	GetByUserID(ctx context.Context, userID uuid.UUID) ([]*models.Order, error)
 }
 
+
+
 type orderService struct {
 	repo       repository.OrderRepository
 	grpcClient grpc.ProductClient
+
 }
 
-func NewOrderService(repo repository.OrderRepository, productClient grpc.ProductClient) OrderService {
-	return &orderService{repo: repo, grpcClient: productClient}
+func NewOrderService(repo repository.OrderRepository,
+	 productClient grpc.ProductClient,
+	 ) OrderService {
+	return &orderService{repo: repo,
+		 grpcClient: productClient,
+				
+		}
 }
 
 func (s *orderService) Create(ctx context.Context, userID uuid.UUID, items []*models.OrderItem) (*models.Order, error) {
@@ -64,29 +75,40 @@ func (s *orderService) Create(ctx context.Context, userID uuid.UUID, items []*mo
 				return nil, err
 			}
 		}
-		log.Printf(
-			"Product received: id=%s name=%s price=%f",
-			productGrpc.Id,
-			productGrpc.Name,
-			productGrpc.Price,
-		)
 		item.Price = productGrpc.Price
 		order.TotalPrice += item.Price * float64(item.Quantity)
 		order.Items = append(order.Items, item)
-		log.Printf(
-			"Order item: product=%s quantity=%d price=%f total=%f",
-			item.ProductID,
-			item.Quantity,
-			item.Price,
-			order.TotalPrice,
-		)
+		order.ID = uuid.New()
+		order.CreatedAt = time.Now().UTC()
 
 	}
-	log.Printf("Creating order in repository")
-	if err := s.repo.Create(ctx, order); err != nil {
+	event := messaging.OrderCreatedEvent{
+		OrderID: order.ID,
+		UserID: order.UserID,
+		Status: order.Status,
+		TotalPrice: order.TotalPrice,
+		CreatedAt: order.CreatedAt,
+		Items: make([]messaging.OrderItemData, 0, len(order.Items)),
+	}
+
+	for _, item := range order.Items{
+		event.Items = append(event.Items, messaging.OrderItemData{
+			ProductID: item.ProductID,
+			Quantity: item.Quantity,
+			Price: item.Price,
+		})
+	}
+
+	body, err := json.Marshal(event)
+	if err != nil{
+		return nil, fmt.Errorf("marshal order created event %w", err)
+	}
+
+	if err := s.repo.Create(ctx, order, body); err != nil {
 		log.Printf("Repository Create error: %v", err)
 		return nil, fmt.Errorf("create order: %w", err)
 	}
+	
 	log.Printf("Order created: id=%s", order.ID)
 	return order, nil
 
