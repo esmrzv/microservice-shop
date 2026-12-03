@@ -30,13 +30,12 @@ type fakeOrderRepository struct {
 
 	createCalled bool
 	eventPayload []byte
-
 }
 type fakeEventPublisher struct {
-	published int
+	published  int
 	routingKey string
-	body []byte
-	err       error
+	body       []byte
+	err        error
 }
 
 func (f *fakeEventPublisher) Publish(
@@ -53,7 +52,7 @@ func (f *fakeEventPublisher) Publish(
 func (r *fakeOrderRepository) Create(ctx context.Context, order *models.Order, eventPayload []byte) error {
 	r.createCalled = true
 	r.eventPayload = eventPayload
-	
+
 	return r.createFunc(ctx, order, eventPayload)
 }
 
@@ -78,7 +77,7 @@ func TestOrderService_Create(t *testing.T) {
 		wantErr          error
 		wantCreateCalled bool
 		repoErr          error
-		
+		itemsCount       int
 	}{
 		{
 			name:             "success order creation",
@@ -88,7 +87,6 @@ func TestOrderService_Create(t *testing.T) {
 			wantTotal:        500,
 			wantCreateCalled: true,
 			repoErr:          nil,
-		
 		},
 		{
 			name:             "invalid quantity",
@@ -97,7 +95,14 @@ func TestOrderService_Create(t *testing.T) {
 			wantErr:          ErrInvalidQuantity,
 			wantCreateCalled: false,
 			repoErr:          nil,
-		
+		},
+		{
+			name:             "invalid  quantity items > 100",
+			itemsCount:       101,
+			quantity:         1,
+			productPrice:     250,
+			wantErr:          ErrTooManyItems,
+			wantCreateCalled: false,
 		},
 		{
 			name:             "product not found",
@@ -107,7 +112,6 @@ func TestOrderService_Create(t *testing.T) {
 			wantErr:          ErrProductNotFound,
 			wantCreateCalled: false,
 			repoErr:          nil,
-			
 		},
 		{
 			name:             "repo error",
@@ -116,23 +120,19 @@ func TestOrderService_Create(t *testing.T) {
 			wantErr:          repoErr,
 			repoErr:          repoErr,
 			wantCreateCalled: true,
-			
 		},
-		
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var savedOrder *models.Order
-			
 
 			orderRepository := &fakeOrderRepository{
 				createFunc: func(ctx context.Context, order *models.Order, eventPayload []byte) error {
-					if tt.repoErr != nil{
+					if tt.repoErr != nil {
 						return tt.repoErr
 					}
-					
+
 					savedOrder = order
-					
 
 					return nil
 				},
@@ -151,61 +151,68 @@ func TestOrderService_Create(t *testing.T) {
 			}
 
 			orderService := NewOrderService(orderRepository, productClient)
-			items := []*models.OrderItem{
-				{
+			itemsCount := tt.itemsCount
+			if itemsCount == 0 {
+				itemsCount = 1
+			}
+
+			items := make([]*models.OrderItem, 0, itemsCount)
+
+			for i := 0; i < itemsCount; i++ {
+				items = append(items, &models.OrderItem{
 					ProductID: productID,
 					Quantity:  tt.quantity,
-				},
+				})
 			}
 			order, err := orderService.Create(context.Background(), userID, items)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("expected: %v, got: %v", tt.wantErr, err)
 			}
-			
+
 			if tt.wantErr != nil {
-    		if order != nil {
-     		   t.Fatalf("expected nil order, got: %v", order)
-   			 }
-  				  return
+				if order != nil {
+					t.Fatalf("expected nil order, got: %v", order)
+				}
+				return
 			}
 			if orderRepository.createCalled != tt.wantCreateCalled {
 				t.Fatalf("expected: %v, got: %v", tt.wantCreateCalled, orderRepository.createCalled)
 			}
 
 			if tt.wantCreateCalled && len(orderRepository.eventPayload) == 0 {
-   				 t.Fatal("expected event payload to be passed to repository")
-				}
+				t.Fatal("expected event payload to be passed to repository")
+			}
 			var event messaging.OrderCreatedEvent
-			if err := json.Unmarshal(orderRepository.eventPayload, &event); err != nil{
+			if err := json.Unmarshal(orderRepository.eventPayload, &event); err != nil {
 				t.Fatalf("failed to unmarshall event: %v", err)
 			}
 			if event.OrderID != order.ID {
-   				 t.Errorf("expected order ID %v, got %v", order.ID, event.OrderID)
+				t.Errorf("expected order ID %v, got %v", order.ID, event.OrderID)
 			}
 
 			if event.UserID != userID {
-    			t.Errorf("expected user ID %v, got %v", userID, event.UserID)
+				t.Errorf("expected user ID %v, got %v", userID, event.UserID)
 			}
 
 			if event.Status != order.Status {
-    			t.Errorf("expected status %q, got %q", order.Status, event.Status)
+				t.Errorf("expected status %q, got %q", order.Status, event.Status)
 			}
 
 			if event.TotalPrice != tt.wantTotal {
-    			t.Errorf("expected total price %v, got %v", tt.wantTotal, event.TotalPrice)
+				t.Errorf("expected total price %v, got %v", tt.wantTotal, event.TotalPrice)
 			}
 			if len(event.Items) != 1 {
-			    t.Fatalf("expected 1 event item, got %d", len(event.Items))
+				t.Fatalf("expected 1 event item, got %d", len(event.Items))
 			}
 
 			if event.Items[0].ProductID != productID {
-    			t.Errorf("expected product ID %v, got %v",
-        			productID, event.Items[0].ProductID)
+				t.Errorf("expected product ID %v, got %v",
+					productID, event.Items[0].ProductID)
 			}
 
 			if event.Items[0].Quantity != tt.quantity {
-    			t.Errorf("expected quantity %d, got %d",
-        		tt.quantity, event.Items[0].Quantity)
+				t.Errorf("expected quantity %d, got %d",
+					tt.quantity, event.Items[0].Quantity)
 			}
 
 			if order == nil {
@@ -274,7 +281,7 @@ func TestOrderService_GetByID(t *testing.T) {
 		},
 		{
 			name:    "repo error",
-			repoErr : repoErr,
+			repoErr: repoErr,
 			wantErr: repoErr,
 		},
 	}
@@ -310,33 +317,32 @@ func TestOrderService_GetByID(t *testing.T) {
 	}
 }
 
-
 func TestOrderService_GetByUserID(t *testing.T) {
 	userID := uuid.New()
-	var gotUserID uuid.UUID 
+	var gotUserID uuid.UUID
 	wantOrders := []*models.Order{
 		{
-		ID:     uuid.New(),
-		UserID: userID,
-		Status: "pending",
-	},
-	{
-		ID:     uuid.New(),
-		UserID: userID,
-		Status: "completed",
-	},
+			ID:     uuid.New(),
+			UserID: userID,
+			Status: "pending",
+		},
+		{
+			ID:     uuid.New(),
+			UserID: userID,
+			Status: "completed",
+		},
 	}
 	tests := []struct {
-		name      string
+		name       string
 		repoOrders []*models.Order
-		repoErr   error
-		wantErr   error
+		repoErr    error
+		wantErr    error
 	}{
 		{
-			name:      "success",
+			name:       "success",
 			repoOrders: wantOrders,
-			wantErr:   nil,
-			repoErr: nil,
+			wantErr:    nil,
+			repoErr:    nil,
 		},
 	}
 	for _, tt := range tests {
@@ -349,38 +355,38 @@ func TestOrderService_GetByUserID(t *testing.T) {
 			}
 			orderService := NewOrderService(orderRepository, nil)
 			orders, err := orderService.GetByUserID(context.Background(), userID)
-		if !errors.Is(err, tt.wantErr) {
-			t.Fatalf("expected: %v, got: %v", tt.wantErr, err)
-		}
-		if tt.wantErr != nil {
-			if orders != nil {
-				t.Fatalf("expected nil orders, got: %v", orders)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("expected: %v, got: %v", tt.wantErr, err)
 			}
-			return
-		}
-		if len(orders) != len(tt.repoOrders) {
-			t.Fatalf("expected %d orders, got %d", len(tt.repoOrders), len(orders))
-		}
-		for i, order := range orders {
-			if order.ID != tt.repoOrders[i].ID {
-				t.Fatalf("expected %v, got %v", tt.repoOrders[i].ID, order.ID)
+			if tt.wantErr != nil {
+				if orders != nil {
+					t.Fatalf("expected nil orders, got: %v", orders)
+				}
+				return
 			}
-		}
-		if orders[0].UserID != userID {
-			t.Fatalf("expected %v, got %v", userID, orders[0].UserID)
-		}
-		if orders[0].Status != "pending" {
-			t.Fatalf("expected %v, got %v", "pending", orders[0].Status)
-		}
-		if orders[1].UserID != userID {
-			t.Fatalf("expected %v, got %v", userID, orders[1].UserID)
-		}
-		if orders[1].Status != "completed" {
-			t.Fatalf("expected %v, got %v", "completed", orders[1].Status)
-		}
-		if gotUserID != userID {
-			t.Fatalf("expected %v, got %v", gotUserID, userID)
-		}
-			})
+			if len(orders) != len(tt.repoOrders) {
+				t.Fatalf("expected %d orders, got %d", len(tt.repoOrders), len(orders))
+			}
+			for i, order := range orders {
+				if order.ID != tt.repoOrders[i].ID {
+					t.Fatalf("expected %v, got %v", tt.repoOrders[i].ID, order.ID)
+				}
+			}
+			if orders[0].UserID != userID {
+				t.Fatalf("expected %v, got %v", userID, orders[0].UserID)
+			}
+			if orders[0].Status != "pending" {
+				t.Fatalf("expected %v, got %v", "pending", orders[0].Status)
+			}
+			if orders[1].UserID != userID {
+				t.Fatalf("expected %v, got %v", userID, orders[1].UserID)
+			}
+			if orders[1].Status != "completed" {
+				t.Fatalf("expected %v, got %v", "completed", orders[1].Status)
+			}
+			if gotUserID != userID {
+				t.Fatalf("expected %v, got %v", gotUserID, userID)
+			}
+		})
 	}
 }

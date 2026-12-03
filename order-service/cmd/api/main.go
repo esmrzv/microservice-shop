@@ -43,8 +43,8 @@ func main() {
 	productGrpcClient := product.NewProductServiceClient(grpcConn)
 
 	rabbitClient, err := messaging.NewRabbitMQClient(cfg.RabbitMQUrl)
-	defer func ()  {
-		if err := rabbitClient.Close(); err != nil{
+	defer func() {
+		if err := rabbitClient.Close(); err != nil {
 			log.Fatalf("rabbitmq close error: %v", err)
 		}
 	}()
@@ -58,8 +58,12 @@ func main() {
 	mux := http.NewServeMux()
 	handler.OrderRoutes(mux, orderHandler, authMiddleware)
 	server := &http.Server{
-		Addr:    ":" + cfg.HTTPPort,
-		Handler: mux,
+		Addr:              ":" + cfg.HTTPPort,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	serverErr := make(chan error, 1)

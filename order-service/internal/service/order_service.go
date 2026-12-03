@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"time"
 
 	"github.com/esmrzv/microservice-shop/order-service/internal/grpc"
 	"github.com/esmrzv/microservice-shop/order-service/internal/messaging"
@@ -22,7 +21,11 @@ var (
 	ErrInvalidQuantity = errors.New("invalid quantity")
 	ErrOrderNotFound   = errors.New("order not found")
 	ErrProductNotFound = errors.New("product not found")
+	ErrTooManyItems    = errors.New("too many items in order")
+	ErrProductTimeout  = errors.New("product service timeout")
 )
+
+const maxOrderItems = 100
 
 type OrderService interface {
 	Create(
@@ -34,28 +37,28 @@ type OrderService interface {
 	GetByUserID(ctx context.Context, userID uuid.UUID) ([]*models.Order, error)
 }
 
-
-
 type orderService struct {
 	repo       repository.OrderRepository
 	grpcClient grpc.ProductClient
-
 }
 
 func NewOrderService(repo repository.OrderRepository,
-	 productClient grpc.ProductClient,
-	 ) OrderService {
+	productClient grpc.ProductClient,
+) OrderService {
 	return &orderService{repo: repo,
-		 grpcClient: productClient,
-				
-		}
+		grpcClient: productClient,
+	}
 }
 
 func (s *orderService) Create(ctx context.Context, userID uuid.UUID, items []*models.OrderItem) (*models.Order, error) {
 	if len(items) == 0 {
 		return nil, ErrInvalidQuantity
 	}
+	if len(items) > maxOrderItems {
+		return nil, ErrTooManyItems
+	}
 	order := &models.Order{
+		ID:     uuid.New(),
 		UserID: userID,
 		Status: "pending",
 		Items:  make([]*models.OrderItem, 0, len(items)),
@@ -71,6 +74,9 @@ func (s *orderService) Create(ctx context.Context, userID uuid.UUID, items []*mo
 			switch status.Code(err) {
 			case codes.NotFound:
 				return nil, ErrProductNotFound
+			case codes.DeadlineExceeded:
+				return nil, ErrProductTimeout
+
 			default:
 				return nil, err
 			}
@@ -78,29 +84,27 @@ func (s *orderService) Create(ctx context.Context, userID uuid.UUID, items []*mo
 		item.Price = productGrpc.Price
 		order.TotalPrice += item.Price * float64(item.Quantity)
 		order.Items = append(order.Items, item)
-		order.ID = uuid.New()
-		order.CreatedAt = time.Now().UTC()
 
 	}
 	event := messaging.OrderCreatedEvent{
-		OrderID: order.ID,
-		UserID: order.UserID,
-		Status: order.Status,
+		OrderID:    order.ID,
+		UserID:     order.UserID,
+		Status:     order.Status,
 		TotalPrice: order.TotalPrice,
-		CreatedAt: order.CreatedAt,
-		Items: make([]messaging.OrderItemData, 0, len(order.Items)),
+		CreatedAt:  order.CreatedAt,
+		Items:      make([]messaging.OrderItemData, 0, len(order.Items)),
 	}
 
-	for _, item := range order.Items{
+	for _, item := range order.Items {
 		event.Items = append(event.Items, messaging.OrderItemData{
 			ProductID: item.ProductID,
-			Quantity: item.Quantity,
-			Price: item.Price,
+			Quantity:  item.Quantity,
+			Price:     item.Price,
 		})
 	}
 
 	body, err := json.Marshal(event)
-	if err != nil{
+	if err != nil {
 		return nil, fmt.Errorf("marshal order created event %w", err)
 	}
 
@@ -108,7 +112,7 @@ func (s *orderService) Create(ctx context.Context, userID uuid.UUID, items []*mo
 		log.Printf("Repository Create error: %v", err)
 		return nil, fmt.Errorf("create order: %w", err)
 	}
-	
+
 	log.Printf("Order created: id=%s", order.ID)
 	return order, nil
 
