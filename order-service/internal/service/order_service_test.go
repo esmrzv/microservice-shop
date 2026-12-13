@@ -114,6 +114,15 @@ func TestOrderService_Create(t *testing.T) {
 			repoErr:          nil,
 		},
 		{
+			name :             "product service timeout",
+			quantity:         1,
+			productPrice:     250,
+			productErr:       status.Error(codes.DeadlineExceeded, "product service timeout"),
+			wantErr:          ErrProductTimeout,
+			wantCreateCalled: false,
+			repoErr:          nil,
+		},
+		{
 			name:             "repo error",
 			quantity:         1,
 			productPrice:     250,

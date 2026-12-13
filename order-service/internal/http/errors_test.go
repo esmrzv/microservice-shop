@@ -41,6 +41,11 @@ func TestGetErrors(t *testing.T) {
 			err:            errors.New("unexpected error"),
 			wantStatusCode: http.StatusInternalServerError,
 		},
+		{
+			name: 		 "product service timeout",
+			err :  		service.ErrProductTimeout,
+			wantStatusCode: http.StatusGatewayTimeout,
+		},
 	}
 
 	for _, tt := range tests {
